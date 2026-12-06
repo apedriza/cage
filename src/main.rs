@@ -7,7 +7,7 @@ use nix::{
     sys::wait::waitpid,
     unistd::{ForkResult, chdir, chroot, execvp, fork, getgid, getuid, sethostname},
 };
-use oci_spec::runtime::{LinuxNamespaceType, Spec};
+use oci_spec::runtime::{LinuxNamespaceType, Mount, Spec};
 
 #[derive(Parser)]
 #[command(name = "cage", version)]
@@ -124,19 +124,7 @@ fn create(id: &str, bundle: &str) {
         Ok(ForkResult::Child) => {
             // We make the mount private explicitly, so any change in the new mount namespace is not propagated
             // to the host.
-            mount(
-                None::<&str>,
-                "/",
-                None::<&str>,
-                MsFlags::MS_PRIVATE | MsFlags::MS_REC,
-                None::<&str>,
-            )
-            .expect("make-rprivate failed");
-
-            let root = oci_spec
-                .root()
-                .as_ref()
-                .expect("error reading root object from config.json");
+            ensure_private_mounts();
 
             // TODO: read 'readonly' field.
             let root_path = oci_spec
@@ -150,15 +138,11 @@ fn create(id: &str, bundle: &str) {
             // Change directory to the new root "/" in the provided bundle tree.
             chdir("/").expect("chdir failed");
 
-            // Mount proc filesystem into /proc
-            mount(
-                Some("proc"),
-                "/proc",
-                Some("proc"),
-                MsFlags::empty(),
-                None::<&str>,
-            )
-            .expect("mount failed");
+            let mounts = oci_spec
+                .mounts()
+                .as_ref()
+                .expect("error reading mounts from config.json");
+            do_mounts(mounts);
 
             // Set hostname in the new containerised process
             // TODO: this value is retrieved from the bundle config.json
@@ -171,4 +155,83 @@ fn create(id: &str, bundle: &str) {
         Err(_) => println!("Fork failed"),
     }
     print!("Bye from parent")
+}
+
+fn ensure_private_mounts() {
+    mount(
+        None::<&str>,
+        "/",
+        None::<&str>,
+        MsFlags::MS_PRIVATE | MsFlags::MS_REC,
+        None::<&str>,
+    )
+    .expect("make-rprivate failed");
+}
+
+fn do_mounts(mounts: &Vec<Mount>) {
+    for c_mount in mounts {
+        let m_source = c_mount.source().as_deref();
+        let m_target = c_mount.destination();
+        // Ensure target path exists
+        std::fs::create_dir_all(m_target).expect("error ensuring target mount path");
+
+        // From spec: "filesystem types supported by the kernel as listed in /proc/filesystems".
+        let mut m_type = c_mount.typ().as_deref();
+
+        let mut m_flags = MsFlags::empty();
+        let mut m_data = Vec::new();
+        if let Some(m_options) = c_mount.options() {
+            for o in m_options {
+                // From OCI spec: For bind mounts (when options include either bind or rbind), the type is a dummy, often "none"
+                // (not listed in /proc/filesystems).
+                if o == "bind" || o == "rbind" {
+                    m_type = None;
+                }
+                match o.as_str() {
+                    "async" => m_flags.remove(MsFlags::MS_SYNCHRONOUS),
+                    "atime" => m_flags.remove(MsFlags::MS_NOATIME),
+                    "bind" => m_flags |= MsFlags::MS_BIND,
+                    "defaults" => m_flags |= MsFlags::empty(),
+                    "dev" => m_flags.remove(MsFlags::MS_NODEV),
+                    "diratime" => m_flags.remove(MsFlags::MS_NODIRATIME),
+                    "dirsync" => m_flags |= MsFlags::MS_DIRSYNC,
+                    "exec" => m_flags.remove(MsFlags::MS_NOEXEC),
+                    "iversion" => m_flags |= MsFlags::MS_I_VERSION,
+                    "lazytime" => m_flags |= MsFlags::MS_LAZYTIME,
+                    "loud" => m_flags.remove(MsFlags::MS_SILENT),
+                    "mand" => m_flags |= MsFlags::MS_MANDLOCK,
+                    "noatime" => m_flags |= MsFlags::MS_NOATIME,
+                    "nodev" => m_flags |= MsFlags::MS_NODEV,
+                    "nodiratime" => m_flags |= MsFlags::MS_NODIRATIME,
+                    "noexec" => m_flags |= MsFlags::MS_NOEXEC,
+                    "noiversion" => m_flags.remove(MsFlags::MS_I_VERSION),
+                    "nolazytime" => m_flags.remove(MsFlags::MS_LAZYTIME),
+                    "nomand" => m_flags.remove(MsFlags::MS_MANDLOCK),
+                    "norelatime" => m_flags.remove(MsFlags::MS_RELATIME),
+                    "nostrictatime" => m_flags.remove(MsFlags::MS_STRICTATIME),
+                    "nosuid" => m_flags |= MsFlags::MS_NOSUID,
+                    "ro" => m_flags |= MsFlags::MS_RDONLY,
+                    "rw" => m_flags.remove(MsFlags::MS_RDONLY),
+                    "rbind" => m_flags |= MsFlags::MS_BIND | MsFlags::MS_REC,
+                    // TODO: MS_NOSYMFOLLOW (kernel 5.10+) not available in nix 0.29.
+                    //"nosymfollow" => m_flags |= MsFlags::MS_NOSYMFOLLOW,
+                    "private" => m_flags |= MsFlags::MS_PRIVATE,
+                    "strictatime" => m_flags |= MsFlags::MS_STRICTATIME,
+                    "relatime" => m_flags |= MsFlags::MS_RELATIME,
+                    // TODO: use mount_setattr(2) to set recursive properties
+                    other => m_data.push(other.to_string()),
+                }
+            }
+        }
+
+        let m_data_str = m_data.join(",");
+        let m_data = if m_data_str.is_empty() {
+            None
+        } else {
+            Some(m_data_str.as_str())
+        };
+
+        mount(m_source, m_target, m_type, m_flags, m_data)
+            .unwrap_or_else(|e| panic!("mount {:?} failed: {}", m_target, e));
+    }
 }
