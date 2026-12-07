@@ -122,9 +122,18 @@ fn create(id: &str, bundle: &str) {
             waitpid(child, None).unwrap();
         }
         Ok(ForkResult::Child) => {
-            // We make the mount private explicitly, so any change in the new mount namespace is not propagated
-            // to the host.
-            ensure_private_mounts();
+            let root_path = oci_spec
+                .root()
+                .as_ref()
+                .expect("config.json has no root section")
+                .path();
+            let chroot_path = Path::new(bundle).join(root_path);
+
+            let mounts = oci_spec
+                .mounts()
+                .as_ref()
+                .expect("error reading mounts from config.json");
+            do_mounts(mounts, &chroot_path);
 
             // TODO: read 'readonly' field.
             let root_path = oci_spec
@@ -137,12 +146,6 @@ fn create(id: &str, bundle: &str) {
 
             // Change directory to the new root "/" in the provided bundle tree.
             chdir("/").expect("chdir failed");
-
-            let mounts = oci_spec
-                .mounts()
-                .as_ref()
-                .expect("error reading mounts from config.json");
-            do_mounts(mounts);
 
             // Set hostname in the new containerised process
             // TODO: this value is retrieved from the bundle config.json
@@ -168,12 +171,35 @@ fn ensure_private_mounts() {
     .expect("make-rprivate failed");
 }
 
-fn do_mounts(mounts: &Vec<Mount>) {
+fn do_mounts(mounts: &Vec<Mount>, rootfs: &Path) {
+    // We make the mount private explicitly, so any change in the new mount namespace is not propagated
+    // to the host.
+    mount(
+        None::<&str>,
+        "/",
+        None::<&str>,
+        MsFlags::MS_PRIVATE | MsFlags::MS_REC,
+        None::<&str>,
+    )
+    .expect("make-rprivate failed");
+
     for c_mount in mounts {
         let m_source = c_mount.source().as_deref();
         let m_target = c_mount.destination();
+        let rel = m_target.strip_prefix("/").unwrap_or(m_target);
+        let full_target = rootfs.join(rel);
+
         // Ensure target path exists
-        std::fs::create_dir_all(m_target).expect("error ensuring target mount path");
+        let source_is_file = m_source.map(|p| p.is_file()).unwrap_or(false);
+        if source_is_file {
+            if let Some(parent) = full_target.parent() {
+                std::fs::create_dir_all(parent)
+                    .expect("error ensuring target mount parent directory");
+            }
+            std::fs::File::create(&full_target).expect("error ensuring target mount file");
+        } else {
+            std::fs::create_dir_all(&full_target).expect("error ensuring target mount directory");
+        }
 
         // From spec: "filesystem types supported by the kernel as listed in /proc/filesystems".
         let mut m_type = c_mount.typ().as_deref();
@@ -231,7 +257,9 @@ fn do_mounts(mounts: &Vec<Mount>) {
             Some(m_data_str.as_str())
         };
 
-        mount(m_source, m_target, m_type, m_flags, m_data)
+        // Mount over the bundle rootfs.
+
+        mount(m_source, &full_target, m_type, m_flags, m_data)
             .unwrap_or_else(|e| panic!("mount {:?} failed: {}", m_target, e));
     }
 }
