@@ -1,3 +1,4 @@
+use std::ffi::CString;
 use std::path::Path;
 
 use clap::{Parser, Subcommand};
@@ -145,15 +146,33 @@ fn create(id: &str, bundle: &str) {
             chroot(&chroot_path).expect("chroot failed");
 
             // Change directory to the new root "/" in the provided bundle tree.
-            chdir("/").expect("chdir failed");
+            let cwd = oci_spec
+                .process()
+                .as_ref()
+                .expect("error retrieving process.cwd from config.json")
+                .cwd();
+            chdir(cwd).expect("chdir failed");
 
-            // Set hostname in the new containerised process
-            // TODO: this value is retrieved from the bundle config.json
-            sethostname("mycontainer").expect("sethostname failed");
+            let hostname = oci_spec
+                .hostname()
+                .as_ref()
+                .expect("error retrieving hostname from config.json");
+            // TODO: ensure directory exists or fail with a proper error
+            sethostname(hostname).expect("sethostname failed");
 
-            // Shell for testing
-            // TODO: exec process.args from config.json instead.
-            execvp(c"/bin/sh", &[c"/bin/sh"]).expect("exec failed");
+            let args = oci_spec
+                .process()
+                .as_ref()
+                .expect("error retrieving process")
+                .args();
+
+            let c_args: Vec<CString> = args
+                .as_ref()
+                .expect("msg")
+                .iter()
+                .map(|a| CString::new(a.as_str()).expect("argument contains a null byte"))
+                .collect();
+            execvp(&c_args[0], &c_args).expect("exec failed");
         }
         Err(_) => println!("Fork failed"),
     }
@@ -256,6 +275,9 @@ fn do_mounts(mounts: &Vec<Mount>, rootfs: &Path) {
         } else {
             Some(m_data_str.as_str())
         };
+
+        // TODO: honor "ro" for binds. Currently are mounted "rw"
+        // From mount(2): "The remaining bits (other than MS_REC, described below) in the mountflags argument are also ignored.""
 
         // Mount over the bundle rootfs.
 
