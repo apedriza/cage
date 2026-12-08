@@ -7,3 +7,4 @@ edition = "2024"
 nix = { version = "0.31.4", features = ["sched", "process", "signal", "mount", "fs", "hostname", "user"] }
 clap = { version = "4", features = ["derive"] }
 oci-spec = "0.7"
+caps = "0.5"

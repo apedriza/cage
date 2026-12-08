@@ -1,5 +1,8 @@
+use caps::{CapSet, Capability};
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::path::Path;
+use std::str::FromStr;
 
 use clap::{Parser, Subcommand};
 use nix::sched::{CloneFlags, unshare};
@@ -8,7 +11,8 @@ use nix::{
     sys::wait::waitpid,
     unistd::{ForkResult, chdir, chroot, execvp, fork, getgid, getuid, sethostname},
 };
-use oci_spec::runtime::{LinuxNamespaceType, Mount, Spec};
+use oci_spec::runtime::Capability as SpecCapability;
+use oci_spec::runtime::{LinuxCapabilities, LinuxNamespaceType, Mount, Spec};
 
 #[derive(Parser)]
 #[command(name = "cage", version)]
@@ -134,7 +138,7 @@ fn create(id: &str, bundle: &str) {
                 .mounts()
                 .as_ref()
                 .expect("error reading mounts from config.json");
-            do_mounts(mounts, &chroot_path);
+            set_mounts(mounts, &chroot_path);
 
             // TODO: read 'readonly' field.
             let root_path = oci_spec
@@ -157,8 +161,11 @@ fn create(id: &str, bundle: &str) {
                 .hostname()
                 .as_ref()
                 .expect("error retrieving hostname from config.json");
-            // TODO: ensure directory exists or fail with a proper error
+            // TODO: handle optional value without fail
             sethostname(hostname).expect("sethostname failed");
+
+            let capabilities = oci_spec.process().as_ref().unwrap().capabilities();
+            set_capabilities(capabilities);
 
             let args = oci_spec
                 .process()
@@ -172,25 +179,65 @@ fn create(id: &str, bundle: &str) {
                 .iter()
                 .map(|a| CString::new(a.as_str()).expect("argument contains a null byte"))
                 .collect();
-            execvp(&c_args[0], &c_args).expect("exec failed");
+            execvp(&c_args[0], &c_args).expect("config.json has no process.args");
         }
         Err(_) => println!("Fork failed"),
     }
     print!("Bye from parent")
 }
 
-fn ensure_private_mounts() {
-    mount(
-        None::<&str>,
-        "/",
-        None::<&str>,
-        MsFlags::MS_PRIVATE | MsFlags::MS_REC,
-        None::<&str>,
-    )
-    .expect("make-rprivate failed");
+fn set_capabilities(capabilities: &Option<LinuxCapabilities>) {
+    let Some(spec_caps) = capabilities else {
+        return;
+    };
+
+    apply_bounding(spec_caps.bounding());
+    apply(spec_caps.inheritable(), CapSet::Inheritable);
+    apply(spec_caps.effective(), CapSet::Effective);
+    apply(spec_caps.permitted(), CapSet::Permitted);
+    apply(spec_caps.ambient(), CapSet::Ambient);
 }
 
-fn do_mounts(mounts: &Vec<Mount>, rootfs: &Path) {
+fn apply(spec_set: &Option<HashSet<SpecCapability>>, cap_set: CapSet) {
+    let Some(spec_set) = spec_set else { return };
+
+    let converted: HashSet<caps::Capability> = spec_set
+        .iter()
+        .map(|c| {
+            caps::Capability::from_str(&format!("CAP_{}", c))
+                .unwrap_or_else(|_| panic!("unknown capability: {}", c))
+        })
+        .collect();
+
+    caps::set(None, cap_set, &converted)
+        .unwrap_or_else(|e| panic!("setting {:?} caps failed: {}", cap_set, e));
+}
+
+fn apply_bounding(spec_set: &Option<HashSet<SpecCapability>>) {
+    let Some(spec_set) = spec_set else { return };
+    let wanted = convert(spec_set); // la conversión que ya tienes
+
+    let current = caps::read(None, CapSet::Bounding).expect("reading bounding set failed");
+
+    for cap in current {
+        if !wanted.contains(&cap) {
+            caps::drop(None, CapSet::Bounding, cap)
+                .unwrap_or_else(|e| panic!("dropping {:?} from bounding failed: {}", cap, e));
+        }
+    }
+}
+
+fn convert(spec_set: &HashSet<SpecCapability>) -> HashSet<caps::Capability> {
+    spec_set
+        .iter()
+        .map(|c| {
+            caps::Capability::from_str(&format!("CAP_{}", c))
+                .unwrap_or_else(|_| panic!("unknown capability: {}", c))
+        })
+        .collect()
+}
+
+fn set_mounts(mounts: &Vec<Mount>, rootfs: &Path) {
     // We make the mount private explicitly, so any change in the new mount namespace is not propagated
     // to the host.
     mount(
