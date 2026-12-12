@@ -1,6 +1,7 @@
 use caps::{CapSet, Capability};
 use std::collections::HashSet;
 use std::ffi::CString;
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::str::FromStr;
@@ -59,11 +60,10 @@ fn main() {
 
     match cli.command {
         Commands::Create { id, bundle } => {
-            let dummy_id = "test";
-            create(dummy_id, &bundle, &root);
+            create(&id, &bundle, &root);
         }
         Commands::Start { id } => {
-            // TODO
+            start(&id, &root);
         }
         Commands::State { id } => {
             // TODO
@@ -72,6 +72,18 @@ fn main() {
             // TODO
         }
     }
+}
+
+fn start(id: &str, root: &str) {
+    let container_dir = format!("{}/{}", root, id);
+    let fifo_path = format!("{}/exec.fifo", container_dir);
+
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&fifo_path)
+        .unwrap_or_else(|_| panic!("container '{}' not found or not created", id));
+
+    f.write_all(b"0").expect("writing to exec fifo failed");
 }
 
 fn create(id: &str, bundle: &str, root: &str) {

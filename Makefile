@@ -19,3 +19,6 @@ run: build
 create: build
 	rm -rf /tmp/cage/test
 	./$(BIN) create test --bundle ./scripts/bundle
+
+start: build
+	./$(BIN) start test
