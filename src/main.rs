@@ -1,8 +1,13 @@
 use caps::{CapSet, Capability};
 use std::collections::HashSet;
 use std::ffi::CString;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::str::FromStr;
+
+use nix::fcntl::{OFlag, open};
+use nix::sys::stat::Mode;
+use nix::unistd::mkfifo;
 
 use clap::{Parser, Subcommand};
 use nix::sched::{CloneFlags, unshare};
@@ -17,6 +22,9 @@ use oci_spec::runtime::{LinuxCapabilities, LinuxNamespaceType, Mount, Spec};
 #[derive(Parser)]
 #[command(name = "cage", version)]
 struct Cli {
+    /// Root directory for storage of container state
+    #[arg(long, default_value = "/tmp/cage")]
+    root: String,
     #[command(subcommand)]
     command: Commands,
 }
@@ -47,10 +55,12 @@ enum Commands {
 
 fn main() {
     let cli = Cli::parse();
+    let root = cli.root.clone();
 
     match cli.command {
         Commands::Create { id, bundle } => {
-            create(&id, &bundle);
+            let dummy_id = "test";
+            create(dummy_id, &bundle, &root);
         }
         Commands::Start { id } => {
             // TODO
@@ -64,7 +74,13 @@ fn main() {
     }
 }
 
-fn create(id: &str, bundle: &str) {
+fn create(id: &str, bundle: &str, root: &str) {
+    let container_dir = format!("{}/{}", root, id);
+    std::fs::create_dir_all(&container_dir).expect("creating container state dir failed");
+
+    let fifo_path = format!("{}/exec.fifo", container_dir);
+    mkfifo(fifo_path.as_str(), Mode::S_IRUSR | Mode::S_IWUSR).expect("creating exec fifo failed");
+
     let oci_spec =
         Spec::load(format!("{}/config.json", bundle)).expect("error loading config.json");
 
@@ -122,7 +138,8 @@ fn create(id: &str, bundle: &str) {
             );
 
             // TODO: handle gracefully container process exit.
-            waitpid(child, None).unwrap();
+            // We left child process orphan, waiting for an 'start' signal.
+            // waitpid(child, None).unwrap();
         }
         Ok(ForkResult::Child) => {
             let root_path = oci_spec
@@ -139,6 +156,10 @@ fn create(id: &str, bundle: &str) {
             // We use container's root filesystem as target for the declared mounts.
             set_mounts(mounts, &chroot_path);
 
+            // We need to get the file descriptor for the fifo file before chroot, as the fifo file is in the host filesystem. This descriptor
+            // can be used later even if the root filesystem change.
+            let fifo_fd = open(fifo_path.as_str(), OFlag::O_PATH, Mode::empty())
+                .expect("opening exec fifo failed");
             // Change the root filesystem for the container's process.
             chroot(&chroot_path).expect("chroot failed");
 
@@ -172,6 +193,10 @@ fn create(id: &str, bundle: &str) {
                 .iter()
                 .map(|a| CString::new(a.as_str()).expect("argument contains a null byte"))
                 .collect();
+
+            // We can use the fifo fd as the fd from the parent is mounted in /proc
+            let path = format!("/proc/self/fd/{}", fifo_fd.as_raw_fd());
+            let _ = std::fs::File::open(&path).expect("waiting on exec fifo failed");
             execvp(&c_args[0], &c_args).expect("config.json has no process.args");
         }
         Err(_) => println!("Fork failed"),

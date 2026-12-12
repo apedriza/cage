@@ -17,4 +17,5 @@ run: build
 	sudo ./$(BIN) $(ARGS)
 
 create: build
+	rm -rf /tmp/cage/test
 	./$(BIN) create test --bundle ./scripts/bundle
