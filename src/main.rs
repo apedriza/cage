@@ -68,7 +68,7 @@ fn create(id: &str, bundle: &str) {
     let oci_spec =
         Spec::load(format!("{}/config.json", bundle)).expect("error loading config.json");
 
-    let mut flags = CloneFlags::empty();
+    let mut unshare_flags = CloneFlags::empty();
     let namespaces = oci_spec
         .linux()
         .as_ref()
@@ -78,19 +78,18 @@ fn create(id: &str, bundle: &str) {
         .unwrap();
     for ns in namespaces {
         match ns.typ() {
-            LinuxNamespaceType::Uts => flags |= CloneFlags::CLONE_NEWUTS,
-            LinuxNamespaceType::Pid => flags |= CloneFlags::CLONE_NEWPID,
-            LinuxNamespaceType::Mount => flags |= CloneFlags::CLONE_NEWNS,
-            LinuxNamespaceType::Network => flags |= CloneFlags::CLONE_NEWNET,
-            LinuxNamespaceType::User => flags |= CloneFlags::CLONE_NEWUSER,
-            LinuxNamespaceType::Ipc => flags |= CloneFlags::CLONE_NEWIPC,
-            LinuxNamespaceType::Cgroup => flags |= CloneFlags::CLONE_NEWCGROUP,
+            LinuxNamespaceType::Uts => unshare_flags |= CloneFlags::CLONE_NEWUTS,
+            LinuxNamespaceType::Pid => unshare_flags |= CloneFlags::CLONE_NEWPID,
+            LinuxNamespaceType::Mount => unshare_flags |= CloneFlags::CLONE_NEWNS,
+            LinuxNamespaceType::Network => unshare_flags |= CloneFlags::CLONE_NEWNET,
+            LinuxNamespaceType::User => unshare_flags |= CloneFlags::CLONE_NEWUSER,
+            LinuxNamespaceType::Ipc => unshare_flags |= CloneFlags::CLONE_NEWIPC,
+            LinuxNamespaceType::Cgroup => unshare_flags |= CloneFlags::CLONE_NEWCGROUP,
             LinuxNamespaceType::Time => {
                 eprintln!("warning: time namespace not supported, ignoring")
             }
         }
     }
-
     let user_id = getuid();
     let group_id = getgid();
 
@@ -100,13 +99,12 @@ fn create(id: &str, bundle: &str) {
     // process. For the rest of the namespaces, the change is made in-flight for the current process, using a
     // the new namespaces which are a copy of the current namespaces (UTS, MOUNT)
     // Panic in case of errors during namespace's creation.
-    unshare(flags).expect("error creating namespaces");
     // Note: a network namespace will create a namespace with only 'lo' interface. In order to communicate the
     // namespace with outside, we need to create a veth pair and configure the expected ips and routes for it.
+    unshare(unshare_flags).expect("error creating namespaces");
 
     // Now that new user namespace copy is being used, the process executing the "create" command in the new user
     // namespace needs to have a map to the user out of the container.
-
     // Setting setgroups to 'deny' disables the setgroups() syscall in this namespace. The kernel requires this
     // before allowing gid_map to be written. Being able to both map groups and drop them would let a process
     // bypass group-based deny permissions on the host.
@@ -138,15 +136,10 @@ fn create(id: &str, bundle: &str) {
                 .mounts()
                 .as_ref()
                 .expect("error reading mounts from config.json");
+            // We use container's root filesystem as target for the declared mounts.
             set_mounts(mounts, &chroot_path);
 
-            // TODO: read 'readonly' field.
-            let root_path = oci_spec
-                .root()
-                .as_ref()
-                .expect("config.json has no root section")
-                .path();
-            let chroot_path = Path::new(bundle).join(root_path);
+            // Change the root filesystem for the container's process.
             chroot(&chroot_path).expect("chroot failed");
 
             // Change directory to the new root "/" in the provided bundle tree.
@@ -191,23 +184,26 @@ fn set_capabilities(capabilities: &Option<LinuxCapabilities>) {
         return;
     };
 
+    // We need first to set bounding caps as it requires 'CAP_SETPCAP' cap enabled and setting 'effective' may drop
+    // this capabiliy which would make impossible to set the bounding caps later.
     apply_bounding(spec_caps.bounding());
+    // 'inheritable' starts empty and is being expanded, and the kernel only allows adding capabilities that are
+    // already in the current 'permitted' set. Doing it while 'permitted' is still full means any capability from
+    // the config is accepted.
     apply(spec_caps.inheritable(), CapSet::Inheritable);
+    // 'effective' starts with all caps enabled so setting the effective caps means reducing or equalizing them. The
+    // kernel requires effective ⊆ permitted at all times. Lowering 'permitted' first would leave effective holding
+    // capabilities that are no longer permitted, which the kernel rejects with EPERM.
     apply(spec_caps.effective(), CapSet::Effective);
+
     apply(spec_caps.permitted(), CapSet::Permitted);
+    // Kernel rule: We need to set 'ambients' caps once 'inheritble' and 'permitted' are set.
     apply(spec_caps.ambient(), CapSet::Ambient);
 }
 
 fn apply(spec_set: &Option<HashSet<SpecCapability>>, cap_set: CapSet) {
     let Some(spec_set) = spec_set else { return };
-
-    let converted: HashSet<caps::Capability> = spec_set
-        .iter()
-        .map(|c| {
-            caps::Capability::from_str(&format!("CAP_{}", c))
-                .unwrap_or_else(|_| panic!("unknown capability: {}", c))
-        })
-        .collect();
+    let converted: HashSet<caps::Capability> = convert(spec_set);
 
     caps::set(None, cap_set, &converted)
         .unwrap_or_else(|e| panic!("setting {:?} caps failed: {}", cap_set, e));
@@ -215,10 +211,10 @@ fn apply(spec_set: &Option<HashSet<SpecCapability>>, cap_set: CapSet) {
 
 fn apply_bounding(spec_set: &Option<HashSet<SpecCapability>>) {
     let Some(spec_set) = spec_set else { return };
-    let wanted = convert(spec_set); // la conversión que ya tienes
+    let wanted: HashSet<Capability> = convert(spec_set);
 
     let current = caps::read(None, CapSet::Bounding).expect("reading bounding set failed");
-
+    // By design for security reasons, bounding caps cannot be set, only dropped one by one from the current set
     for cap in current {
         if !wanted.contains(&cap) {
             caps::drop(None, CapSet::Bounding, cap)
@@ -227,6 +223,7 @@ fn apply_bounding(spec_set: &Option<HashSet<SpecCapability>>) {
     }
 }
 
+// convert adds 'CAP_' prefix to the oci-spec enum
 fn convert(spec_set: &HashSet<SpecCapability>) -> HashSet<caps::Capability> {
     spec_set
         .iter()
@@ -253,6 +250,7 @@ fn set_mounts(mounts: &Vec<Mount>, rootfs: &Path) {
         let m_source = c_mount.source().as_deref();
         let m_target = c_mount.destination();
         let rel = m_target.strip_prefix("/").unwrap_or(m_target);
+        // Mount over the bundle rootfs.
         let full_target = rootfs.join(rel);
 
         // Ensure target path exists
@@ -324,10 +322,7 @@ fn set_mounts(mounts: &Vec<Mount>, rootfs: &Path) {
         };
 
         // TODO: honor "ro" for binds. Currently are mounted "rw"
-        // From mount(2): "The remaining bits (other than MS_REC, described below) in the mountflags argument are also ignored.""
-
-        // Mount over the bundle rootfs.
-
+        // From mount(2): "The remaining bits (other than MS_REC, described below) in the mountflags argument are also ignored."
         mount(m_source, &full_target, m_type, m_flags, m_data)
             .unwrap_or_else(|e| panic!("mount {:?} failed: {}", m_target, e));
     }
