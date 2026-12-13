@@ -6,5 +6,7 @@ edition = "2024"
 [dependencies]
 nix = { version = "0.31.4", features = ["sched", "process", "signal", "mount", "fs", "hostname", "user"] }
 clap = { version = "4", features = ["derive"] }
-oci-spec = "0.7"
+oci-spec = "0.10"
 caps = "0.5"
+serde_json = "1.0.157"
+serde = "1.0.230"

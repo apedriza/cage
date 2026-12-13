@@ -1,10 +1,15 @@
 use caps::{CapSet, Capability};
 use std::collections::HashSet;
 use std::ffi::CString;
+use std::fs;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::str::FromStr;
+
+use nix::sys::signal::kill;
+use nix::unistd::Pid;
+use serde::{Deserialize, Serialize};
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
@@ -18,7 +23,9 @@ use nix::{
     unistd::{ForkResult, chdir, chroot, execvp, fork, getgid, getuid, sethostname},
 };
 use oci_spec::runtime::Capability as SpecCapability;
-use oci_spec::runtime::{LinuxCapabilities, LinuxNamespaceType, Mount, Spec};
+use oci_spec::runtime::{
+    ContainerState, LinuxCapabilities, LinuxNamespaceType, Mount, Spec, State,
+};
 
 #[derive(Parser)]
 #[command(name = "cage", version)]
@@ -66,12 +73,47 @@ fn main() {
             start(&id, &root);
         }
         Commands::State { id } => {
-            // TODO
+            state(&id, &root);
         }
         Commands::Delete { id } => {
             // TODO
         }
     }
+}
+
+fn state(id: &str, root: &str) {
+    let container_dir = format!("{}/{}", root, id);
+    let state_content = fs::read_to_string(format!("{container_dir}/state.json"))
+        .expect("error reading state.config");
+
+    let mut deserialized: State =
+        serde_json::from_str(&state_content).expect("error deserializing state.json");
+    let container_exists = match deserialized.status() {
+        ContainerState::Created | ContainerState::Running => true,
+        _ => false,
+    };
+    if container_exists {
+        let alive = match kill(
+            Pid::from_raw(
+                deserialized
+                    .pid()
+                    .expect("error retieving child pid from state"),
+            ),
+            None,
+        ) {
+            Ok(_) => true,
+            Err(nix::errno::Errno::EPERM) => true, // existe, pero no es tuyo
+            Err(_) => false,
+        };
+        if alive {
+            deserialized.set_status(ContainerState::Stopped);
+            deserialized
+                .save(format!("{container_dir}/state.json"))
+                .expect("error updating status.config for container");
+            return;
+        }
+    }
+    print!("{:?}", deserialized);
 }
 
 fn start(id: &str, root: &str) {
@@ -86,15 +128,28 @@ fn start(id: &str, root: &str) {
     f.write_all(b"0").expect("writing to exec fifo failed");
 }
 
-fn create(id: &str, bundle: &str, root: &str) {
+fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
     let container_dir = format!("{}/{}", root, id);
-    std::fs::create_dir_all(&container_dir).expect("creating container state dir failed");
+    if Path::new(&container_dir).exists() {
+        return Err(format!("container '{}' already exists", id));
+    }
 
-    let fifo_path = format!("{}/exec.fifo", container_dir);
-    mkfifo(fifo_path.as_str(), Mode::S_IRUSR | Mode::S_IWUSR).expect("creating exec fifo failed");
+    std::fs::create_dir_all(&container_dir).expect("creating container state dir failed");
 
     let oci_spec =
         Spec::load(format!("{}/config.json", bundle)).expect("error loading config.json");
+
+    let mut state = State::default();
+    state.set_status(ContainerState::Creating);
+    state.set_id(id.to_string());
+    state.set_bundle(Path::new(bundle).to_path_buf());
+    state.set_version(oci_spec.version().to_string());
+    state
+        .save(format!("{container_dir}/state.json"))
+        .expect("error creatiing status.config for container");
+
+    let fifo_path = format!("{}/exec.fifo", container_dir);
+    mkfifo(fifo_path.as_str(), Mode::S_IRUSR | Mode::S_IWUSR).expect("creating exec fifo failed");
 
     let mut unshare_flags = CloneFlags::empty();
     let namespaces = oci_spec
@@ -149,9 +204,14 @@ fn create(id: &str, bundle: &str, root: &str) {
                 child
             );
 
-            // TODO: handle gracefully container process exit.
+            state.set_pid(Some(child.as_raw()));
+            // TODO: parent should report 'Created' once the child process report everything is ready for the 'start' command.
+            state.set_status(ContainerState::Created);
+            state
+                .save(format!("{container_dir}/state.json"))
+                .expect("error updating status.config for container");
+
             // We left child process orphan, waiting for an 'start' signal.
-            // waitpid(child, None).unwrap();
         }
         Ok(ForkResult::Child) => {
             let root_path = oci_spec
@@ -209,11 +269,12 @@ fn create(id: &str, bundle: &str, root: &str) {
             // We can use the fifo fd as the fd from the parent is mounted in /proc
             let path = format!("/proc/self/fd/{}", fifo_fd.as_raw_fd());
             let _ = std::fs::File::open(&path).expect("waiting on exec fifo failed");
+
             execvp(&c_args[0], &c_args).expect("config.json has no process.args");
         }
         Err(_) => println!("Fork failed"),
     }
-    print!("Bye from parent")
+    Ok(())
 }
 
 fn set_capabilities(capabilities: &Option<LinuxCapabilities>) {

@@ -22,3 +22,6 @@ create: build
 
 start: build
 	./$(BIN) start test
+
+state: build
+	./$(BIN) state test
