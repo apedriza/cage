@@ -59,6 +59,11 @@ enum Commands {
     Delete {
         id: String,
     },
+    // Kill: https://github.com/opencontainers/runtime-spec/blob/main/runtime.md#kill
+    Kill {
+        id: String,
+        signal: String,
+    },
 }
 
 fn main() -> Result<(), String> {
@@ -84,7 +89,47 @@ fn main() -> Result<(), String> {
                 std::process::exit(1);
             }
         }
+        Commands::Kill { id, signal } => {
+            if let Err(e) = kill_container(&id, &signal, &root) {
+                eprintln!("cage: {e}");
+                std::process::exit(1);
+            }
+        }
     }
+
+    Ok(())
+}
+
+fn kill_container(id: &str, signal: &str, root: &str) -> Result<(), String> {
+    if id.is_empty() {
+        return Err("container id empty".to_string());
+    }
+    let container_dir = format!("{}/{}", root, id);
+    let state_content = fs::read_to_string(format!("{container_dir}/state.json"))
+        .expect("error reading state.config");
+
+    let state: State =
+        serde_json::from_str(&state_content).expect("error deserializing state.json");
+
+    let pid = Pid::from_raw(state.pid().expect("error retieving child pid from state"));
+
+    let alive = match kill(pid, None) {
+        Ok(_) => true,
+        Err(nix::errno::Errno::EPERM) => true,
+        Err(_) => false,
+    };
+
+    let status = if alive {
+        state.status().clone()
+    } else {
+        ContainerState::Stopped
+    };
+    if !matches!(status, ContainerState::Created | ContainerState::Running) {
+        return Err(format!("cannot signal container in state {:?}", status));
+    }
+
+    let signal = Signal::from_str(signal).expect("error parsing signal");
+    kill(pid, signal).map_err(|e| format!("sending signal failed: {e}"))?;
 
     Ok(())
 }
