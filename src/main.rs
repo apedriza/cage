@@ -86,19 +86,15 @@ fn state(id: &str, root: &str) {
     let state_content = fs::read_to_string(format!("{container_dir}/state.json"))
         .expect("error reading state.config");
 
-    let mut deserialized: State =
+    let mut state: State =
         serde_json::from_str(&state_content).expect("error deserializing state.json");
-    let container_exists = match deserialized.status() {
+    let container_exists = match state.status() {
         ContainerState::Created | ContainerState::Running => true,
         _ => false,
     };
     if container_exists {
         let alive = match kill(
-            Pid::from_raw(
-                deserialized
-                    .pid()
-                    .expect("error retieving child pid from state"),
-            ),
+            Pid::from_raw(state.pid().expect("error retieving child pid from state")),
             None,
         ) {
             Ok(_) => true,
@@ -106,19 +102,26 @@ fn state(id: &str, root: &str) {
             Err(_) => false,
         };
         if alive {
-            deserialized.set_status(ContainerState::Stopped);
-            deserialized
+            state.set_status(ContainerState::Stopped);
+            state
                 .save(format!("{container_dir}/state.json"))
                 .expect("error updating status.config for container");
             return;
         }
     }
-    print!("{:?}", deserialized);
+    print!("{:?}", state);
 }
 
 fn start(id: &str, root: &str) {
     let container_dir = format!("{}/{}", root, id);
     let fifo_path = format!("{}/exec.fifo", container_dir);
+
+    let container_dir = format!("{}/{}", root, id);
+    let state_content = fs::read_to_string(format!("{container_dir}/state.json"))
+        .expect("error reading state.config");
+
+    let mut state: State =
+        serde_json::from_str(&state_content).expect("error deserializing state.json");
 
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -126,6 +129,11 @@ fn start(id: &str, root: &str) {
         .unwrap_or_else(|_| panic!("container '{}' not found or not created", id));
 
     f.write_all(b"0").expect("writing to exec fifo failed");
+
+    state.set_status(ContainerState::Running);
+    state
+        .save(format!("{container_dir}/state.json"))
+        .expect("error updating status.config for container");
 }
 
 fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
