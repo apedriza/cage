@@ -39,7 +39,7 @@ jobs:
           tar czf rootfs-amd64.tar.gz -C rootfs .
 
       - name: Install tap
-        run: sudo npm install -g tap@16
+        run: sudo npm install -g tap@16 --omit=optional
 
       - name: Run conformance
         working-directory: runtime-tools
