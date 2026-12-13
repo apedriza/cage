@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::str::FromStr;
 
-use nix::sys::signal::kill;
+use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 
@@ -61,13 +61,16 @@ enum Commands {
     },
 }
 
-fn main() {
+fn main() -> Result<(), String> {
     let cli = Cli::parse();
     let root = cli.root.clone();
 
     match cli.command {
         Commands::Create { id, bundle } => {
-            create(&id, &bundle, &root);
+            if let Err(e) = create(&id, &bundle, &root) {
+                eprintln!("cage: {e}");
+                std::process::exit(1);
+            }
         }
         Commands::Start { id } => {
             start(&id, &root);
@@ -76,9 +79,52 @@ fn main() {
             state(&id, &root);
         }
         Commands::Delete { id } => {
-            // TODO
+            if let Err(e) = delete(&id, &root) {
+                eprintln!("cage: {e}");
+                std::process::exit(1);
+            }
         }
     }
+
+    Ok(())
+}
+
+fn delete(id: &str, root: &str) -> Result<(), String> {
+    if id.is_empty() {
+        return Err("container id empty".to_string());
+    }
+
+    let container_dir = format!("{}/{}", root, id);
+    let state_content = fs::read_to_string(format!("{container_dir}/state.json"))
+        .expect("error reading state.config");
+
+    let state: State =
+        serde_json::from_str(&state_content).expect("error deserializing state.json");
+
+    let pid = Pid::from_raw(state.pid().expect("error retieving child pid from state"));
+
+    let alive = match kill(pid, None) {
+        Ok(_) => true,
+        Err(nix::errno::Errno::EPERM) => true,
+        Err(_) => false,
+    };
+
+    let status = if alive {
+        state.status().clone()
+    } else {
+        ContainerState::Stopped
+    };
+    if !matches!(status, ContainerState::Created | ContainerState::Stopped) {
+        return Err("container is not in the expected state".to_string());
+    }
+
+    if alive {
+        kill(pid, Signal::SIGKILL).ok();
+    }
+
+    fs::remove_dir_all(container_dir).expect("error removing contianer dir");
+
+    Ok(())
 }
 
 fn state(id: &str, root: &str) {
