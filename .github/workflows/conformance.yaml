@@ -40,7 +40,7 @@ jobs:
 
       - name: Install tap
         run: sudo npm install -g tap@16 --ignore-scripts
-        
+
       - name: Run conformance
         working-directory: runtime-tools
         run: |
@@ -56,5 +56,5 @@ jobs:
       
       - name: Summary
         working-directory: runtime-tools
-        run: grep -E '^(Suites|Asserts):' conformance.txt >> $GITHUB_STEP_SUMMARY
+        run: grep -E '(Suites|Asserts):' conformance.txt >> $GITHUB_STEP_SUMMARY || true
         if: always()
