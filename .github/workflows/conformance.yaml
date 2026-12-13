@@ -1,0 +1,60 @@
+name: OCI runtime conformance
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  conformance:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build cage
+        run: cargo build
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Checkout runtime-tools
+        uses: actions/checkout@v4
+        with:
+          repository: opencontainers/runtime-tools
+          path: runtime-tools
+
+      - name: Build validation tests
+        working-directory: runtime-tools
+        run: make runtimetest validation-executables
+
+      - name: Build rootfs tarball
+        working-directory: runtime-tools
+        run: |
+          mkdir -p rootfs
+          docker export "$(docker create busybox)" | tar -C rootfs -xf -
+          tar czf rootfs-amd64.tar.gz -C rootfs .
+
+      - name: Install tap
+        run: sudo npm install -g tap@16
+
+      - name: Run conformance
+        working-directory: runtime-tools
+        run: |
+          sudo make RUNTIME="$GITHUB_WORKSPACE/target/debug/cage" \
+            localvalidation 2>&1 | tee conformance.txt
+        continue-on-error: true
+
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-report
+          path: runtime-tools/conformance.txt
+      
+      - name: Summary
+        working-directory: runtime-tools
+        run: grep -E '^(Suites|Asserts):' conformance.txt >> $GITHUB_STEP_SUMMARY
+        if: always()
