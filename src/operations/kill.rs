@@ -1,12 +1,10 @@
-use nix::sys::signal::{Signal, kill};
+use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
-use oci_spec::runtime::{
-    ContainerState, LinuxCapabilities, LinuxNamespaceType, Mount, Spec, State,
-};
+use oci_spec::runtime::{ContainerState, State};
 use std::fs;
 use std::str::FromStr;
 
-pub fn kill_container(id: &str, signal: &str, root: &str) -> Result<(), String> {
+pub fn kill(id: &str, signal: &str, root: &str) -> Result<(), String> {
     if id.is_empty() {
         return Err("container id empty".to_string());
     }
@@ -19,7 +17,7 @@ pub fn kill_container(id: &str, signal: &str, root: &str) -> Result<(), String> 
 
     let pid = Pid::from_raw(state.pid().expect("error retieving child pid from state"));
 
-    let alive = match kill(pid, None) {
+    let alive = match signal::kill(pid, None) {
         Ok(_) => true,
         Err(nix::errno::Errno::EPERM) => true,
         Err(_) => false,
@@ -35,7 +33,7 @@ pub fn kill_container(id: &str, signal: &str, root: &str) -> Result<(), String> 
     }
 
     let signal = Signal::from_str(signal).expect("error parsing signal");
-    kill(pid, signal).map_err(|e| format!("sending signal failed: {e}"))?;
+    signal::kill(pid, signal).map_err(|e| format!("sending signal failed: {e}"))?;
 
     Ok(())
 }
