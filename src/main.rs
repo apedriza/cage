@@ -9,7 +9,6 @@ use std::str::FromStr;
 
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
-use serde::{Deserialize, Serialize};
 
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
@@ -19,7 +18,6 @@ use clap::{Parser, Subcommand};
 use nix::sched::{CloneFlags, unshare};
 use nix::{
     mount::{MsFlags, mount},
-    sys::wait::waitpid,
     unistd::{ForkResult, chdir, chroot, execvp, fork, getgid, getuid, sethostname},
 };
 use oci_spec::runtime::Capability as SpecCapability;
@@ -197,7 +195,6 @@ fn state(id: &str, root: &str) {
             state
                 .save(format!("{container_dir}/state.json"))
                 .expect("error updating status.config for container");
-            return;
         }
     }
     let state_serialized = serde_json::to_string_pretty(&state).expect("error serializing state");
