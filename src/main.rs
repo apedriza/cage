@@ -285,16 +285,18 @@ fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
     // namespace with outside, we need to create a veth pair and configure the expected ips and routes for it.
     unshare(unshare_flags).expect("error creating namespaces");
 
-    // Now that new user namespace copy is being used, the process executing the "create" command in the new user
-    // namespace needs to have a map to the user out of the container.
-    // Setting setgroups to 'deny' disables the setgroups() syscall in this namespace. The kernel requires this
-    // before allowing gid_map to be written. Being able to both map groups and drop them would let a process
-    // bypass group-based deny permissions on the host.
-    std::fs::write("/proc/self/setgroups", "deny").expect("error setting setgroups to 'deny'");
-    std::fs::write("/proc/self/uid_map", format!("0 {} 1", user_id))
-        .expect("error mapping user id");
-    std::fs::write("/proc/self/gid_map", format!("0 {} 1", group_id))
-        .expect("error mapping group id");
+    if unshare_flags.contains(CloneFlags::CLONE_NEWUSER) {
+        // Now that new user namespace copy is being used, the process executing the "create" command in the new user
+        // namespace needs to have a map to the user out of the container.
+        // Setting setgroups to 'deny' disables the setgroups() syscall in this namespace. The kernel requires this
+        // before allowing gid_map to be written. Being able to both map groups and drop them would let a process
+        // bypass group-based deny permissions on the host.
+        std::fs::write("/proc/self/setgroups", "deny").expect("error setting setgroups to 'deny'");
+        std::fs::write("/proc/self/uid_map", format!("0 {} 1", user_id))
+            .expect("error mapping user id");
+        std::fs::write("/proc/self/gid_map", format!("0 {} 1", group_id))
+            .expect("error mapping group id");
+    }
 
     match unsafe { fork() } {
         Ok(ForkResult::Parent { child, .. }) => {
