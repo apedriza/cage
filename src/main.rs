@@ -189,10 +189,10 @@ fn state(id: &str, root: &str) {
             None,
         ) {
             Ok(_) => true,
-            Err(nix::errno::Errno::EPERM) => true, // existe, pero no es tuyo
+            Err(nix::errno::Errno::EPERM) => true,
             Err(_) => false,
         };
-        if alive {
+        if !alive {
             state.set_status(ContainerState::Stopped);
             state
                 .save(format!("{container_dir}/state.json"))
@@ -200,7 +200,8 @@ fn state(id: &str, root: &str) {
             return;
         }
     }
-    print!("{:?}", state);
+    let state_serialized = serde_json::to_string_pretty(&state).expect("error serializing state");
+    println!("{}", state_serialized);
 }
 
 fn start(id: &str, root: &str) {
