@@ -5,7 +5,7 @@ use nix::unistd::Pid;
 
 use oci_spec::runtime::{ContainerState, State};
 
-pub fn state(id: &str, root: &str) {
+pub fn state(id: &str, root: &str) -> Result<(), String> {
     let container_dir = format!("{}/{}", root, id);
     let state_content = fs::read_to_string(format!("{container_dir}/state.json"))
         .expect("error reading state.config");
@@ -34,4 +34,6 @@ pub fn state(id: &str, root: &str) {
     }
     let state_serialized = serde_json::to_string_pretty(&state).expect("error serializing state");
     println!("{}", state_serialized);
+
+    Ok(())
 }

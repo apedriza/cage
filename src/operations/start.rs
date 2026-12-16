@@ -3,7 +3,7 @@ use std::io::Write;
 
 use oci_spec::runtime::{ContainerState, State};
 
-pub fn start(id: &str, root: &str) {
+pub fn start(id: &str, root: &str) -> Result<(), String> {
     let container_dir = format!("{}/{}", root, id);
     let fifo_path = format!("{}/exec.fifo", container_dir);
 
@@ -25,4 +25,6 @@ pub fn start(id: &str, root: &str) {
     state
         .save(format!("{container_dir}/state.json"))
         .expect("error updating status.config for container");
+
+    Ok(())
 }

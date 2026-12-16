@@ -44,31 +44,18 @@ fn main() -> Result<(), String> {
     let cli = Cli::parse();
     let root = cli.root.clone();
 
-    match cli.command {
-        Commands::Create { id, bundle } => {
-            if let Err(e) = operations::create::create(&id, &bundle, &root) {
-                eprintln!("cage: {e}");
-                std::process::exit(1);
-            }
-        }
-        Commands::Start { id } => {
-            operations::start::start(&id, &root);
-        }
-        Commands::State { id } => {
-            operations::state::state(&id, &root);
-        }
-        Commands::Delete { id } => {
-            if let Err(e) = operations::delete::delete(&id, &root) {
-                eprintln!("cage: {e}");
-                std::process::exit(1);
-            }
-        }
-        Commands::Kill { id, signal } => {
-            if let Err(e) = operations::kill::kill(&id, &signal, &root) {
-                eprintln!("cage: {e}");
-                std::process::exit(1);
-            }
-        }
+    let res = match cli.command {
+        Commands::Create { id, bundle } => operations::create::create(&id, &bundle, &root),
+        Commands::Start { id } => operations::start::start(&id, &root),
+        Commands::State { id } => operations::state::state(&id, &root),
+        Commands::Delete { id } => operations::delete::delete(&id, &root),
+        Commands::Kill { id, signal } => operations::kill::kill(&id, &signal, &root),
+    };
+
+    // TODO: avoid fatal errors in commands
+    if let Err(e) = res {
+        eprintln!("cage: {e}");
+        std::process::exit(1);
     }
 
     Ok(())
