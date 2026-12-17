@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 
 use oci_spec::runtime::{ContainerState, State};
 
@@ -8,6 +9,11 @@ pub fn start(id: &str, root: &str) -> Result<(), String> {
     let fifo_path = format!("{}/exec.fifo", container_dir);
 
     let container_dir = format!("{}/{}", root, id);
+    if !Path::new(&container_dir).exists() {
+        // No state stored for the provided container id is handled as a non existing container.
+        return Err(format!("container '{id}' does not exist"));
+    }
+
     let state_content = fs::read_to_string(format!("{container_dir}/state.json"))
         .expect("error reading state.config");
 
