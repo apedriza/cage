@@ -4,7 +4,7 @@ use std::fs;
 
 use oci_spec::runtime::{ContainerState, State};
 
-pub fn delete(id: &str, root: &str) -> Result<(), String> {
+pub fn delete(id: &str, root: &str, force: &bool) -> Result<(), String> {
     if id.is_empty() {
         return Err("container id empty".to_string());
     }
@@ -27,9 +27,11 @@ pub fn delete(id: &str, root: &str) -> Result<(), String> {
     let status = if alive {
         state.status().clone()
     } else {
+        // Process is not alive when checking it so we can assume the process is Stopped at least.
         ContainerState::Stopped
     };
-    if !matches!(status, ContainerState::Created | ContainerState::Stopped) {
+
+    if !force && !matches!(status, ContainerState::Created | ContainerState::Stopped) {
         return Err("container is not in the expected state".to_string());
     }
 
