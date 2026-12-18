@@ -2,6 +2,7 @@ use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
 use oci_spec::runtime::{ContainerState, State};
 use std::fs;
+use std::str;
 use std::str::FromStr;
 
 pub fn kill(id: &str, signal: &str, root: &str) -> Result<(), String> {
@@ -32,8 +33,17 @@ pub fn kill(id: &str, signal: &str, root: &str) -> Result<(), String> {
         return Err(format!("cannot signal container in state {:?}", status));
     }
 
-    let signal = Signal::from_str(signal).expect("error parsing signal");
-    signal::kill(pid, signal).map_err(|e| format!("sending signal failed: {e}"))?;
+    let normalized = if signal.starts_with("SIG") {
+        signal.to_string()
+    } else {
+        format!("SIG{signal}")
+    };
+
+    let sig: Signal = normalized
+        .parse()
+        .map_err(|_| format!("invalid signal: {signal}"))?;
+
+    signal::kill(pid, sig).map_err(|e| format!("sending signal failed: {e}"))?;
 
     Ok(())
 }
