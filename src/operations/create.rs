@@ -2,6 +2,7 @@ use caps::{CapSet, Capability};
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::os::fd::AsRawFd;
+use std::os::unix::process;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -14,7 +15,7 @@ use nix::{
     mount::{MsFlags, mount},
     unistd::{ForkResult, chdir, chroot, execvp, fork, getgid, getuid, sethostname},
 };
-use oci_spec::runtime::Capability as SpecCapability;
+use oci_spec::runtime::{Capability as SpecCapability, Process};
 use oci_spec::runtime::{
     ContainerState, LinuxCapabilities, LinuxNamespaceType, Mount, Spec, State,
 };
@@ -127,42 +128,37 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
             // Change the root filesystem for the container's process.
             chroot(&chroot_path).expect("chroot failed");
 
-            // Change directory to the new root "/" in the provided bundle tree.
-            let cwd = oci_spec
-                .process()
-                .as_ref()
-                .expect("error retrieving process.cwd from config.json")
-                .cwd();
-            chdir(cwd).expect("chdir failed");
+            if let Some(hostname) = oci_spec.hostname() {
+                sethostname(hostname).expect("sethostname failed");
+            }
 
-            let hostname = oci_spec
-                .hostname()
-                .as_ref()
-                .expect("error retrieving hostname from config.json");
-            // TODO: handle optional value without fail
-            sethostname(hostname).expect("sethostname failed");
-
-            let capabilities = oci_spec.process().as_ref().unwrap().capabilities();
-            set_capabilities(capabilities);
-
-            let args = oci_spec
-                .process()
-                .as_ref()
-                .expect("error retrieving process")
-                .args();
-
-            let c_args: Vec<CString> = args
-                .as_ref()
-                .expect("msg")
-                .iter()
-                .map(|a| CString::new(a.as_str()).expect("argument contains a null byte"))
-                .collect();
+            let mut c_args: Option<Vec<CString>> = None;
+            // Process can be empty. Only set chdir and capabilities if there are values within 'process' key.
+            if let Some(process) = oci_spec.process() {
+                chdir(process.cwd()).expect("chdir failed");
+                set_capabilities(process.capabilities());
+                if let Some(args) = process.args() {
+                    c_args = Some(
+                        args.iter()
+                            .map(|a| {
+                                CString::new(a.as_str()).expect("argument contains a null byte")
+                            })
+                            .collect(),
+                    );
+                }
+            }
 
             // We can use the fifo fd as the fd from the parent is mounted in /proc
             let path = format!("/proc/self/fd/{}", fifo_fd.as_raw_fd());
             let _ = std::fs::File::open(&path).expect("waiting on exec fifo failed");
 
-            execvp(&c_args[0], &c_args).expect("config.json has no process.args");
+            match c_args {
+                Some(a) if !a.is_empty() => {
+                    execvp(&a[0], &a).expect("exec failed");
+                }
+                // nothing left to do.
+                _ => std::process::exit(0),
+            }
         }
         Err(_) => println!("Fork failed"),
     }
