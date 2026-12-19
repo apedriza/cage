@@ -3,7 +3,6 @@ use nix::unistd::Pid;
 use oci_spec::runtime::{ContainerState, State};
 use std::fs;
 use std::str;
-use std::str::FromStr;
 
 pub fn kill(id: &str, signal: &str, root: &str) -> Result<(), String> {
     if id.is_empty() {

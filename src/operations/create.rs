@@ -1,8 +1,8 @@
 use caps::{CapSet, Capability};
 use std::collections::HashSet;
+use std::env;
 use std::ffi::CString;
 use std::os::fd::AsRawFd;
-use std::os::unix::process;
 use std::path::Path;
 use std::str::FromStr;
 
@@ -13,7 +13,7 @@ use nix::unistd::mkfifo;
 use nix::sched::{CloneFlags, unshare};
 use nix::{
     mount::{MsFlags, mount},
-    unistd::{ForkResult, chdir, chroot, execvp, fork, getgid, getuid, sethostname},
+    unistd::{ForkResult, chdir, chroot, execvpe, fork, getgid, getuid, sethostname},
 };
 use oci_spec::runtime::{Capability as SpecCapability, Process};
 use oci_spec::runtime::{
@@ -133,6 +133,7 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
             }
 
             let mut c_args: Option<Vec<CString>> = None;
+            let mut c_env: Vec<CString> = Vec::new();
             // Process can be empty. Only set chdir and capabilities if there are values within 'process' key.
             if let Some(process) = oci_spec.process() {
                 chdir(process.cwd()).expect("chdir failed");
@@ -146,6 +147,12 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
                             .collect(),
                     );
                 }
+                if let Some(env) = process.env() {
+                    c_env = env
+                        .iter()
+                        .map(|v| CString::new(v.as_str()).expect("env var contains a null byte"))
+                        .collect();
+                }
             }
 
             // We can use the fifo fd as the fd from the parent is mounted in /proc
@@ -154,7 +161,7 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
 
             match c_args {
                 Some(a) if !a.is_empty() => {
-                    execvp(&a[0], &a).expect("exec failed");
+                    execvpe(&a[0], &a, &c_env).expect("exec failed");
                 }
                 // nothing left to do.
                 _ => std::process::exit(0),
