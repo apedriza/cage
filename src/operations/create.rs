@@ -1,6 +1,6 @@
 use caps::{CapSet, Capability};
+use nix::sys::resource::{Resource, setrlimit};
 use std::collections::HashSet;
-use std::env;
 use std::ffi::CString;
 use std::os::fd::AsRawFd;
 use std::path::Path;
@@ -17,7 +17,8 @@ use nix::{
 };
 use oci_spec::runtime::{Capability as SpecCapability, Process};
 use oci_spec::runtime::{
-    ContainerState, LinuxCapabilities, LinuxNamespaceType, Mount, Spec, State,
+    ContainerState, LinuxCapabilities, LinuxNamespaceType, Mount, PosixRlimit, PosixRlimitType,
+    Spec, State,
 };
 pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
     let container_dir = format!("{}/{}", root, id);
@@ -138,6 +139,8 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
             if let Some(process) = oci_spec.process() {
                 chdir(process.cwd()).expect("chdir failed");
                 set_capabilities(process.capabilities());
+                set_rlimit(process.rlimits());
+
                 if let Some(args) = process.args() {
                     c_args = Some(
                         args.iter()
@@ -170,6 +173,32 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
         Err(_) => println!("Fork failed"),
     }
     Ok(())
+}
+
+fn set_rlimit(rlimits: &Option<Vec<PosixRlimit>>) {
+    let Some(rlimits) = rlimits else { return };
+    for rlimit in rlimits {
+        let resource = match rlimit.typ() {
+            PosixRlimitType::RlimitCpu => Resource::RLIMIT_CPU,
+            PosixRlimitType::RlimitFsize => Resource::RLIMIT_FSIZE,
+            PosixRlimitType::RlimitData => Resource::RLIMIT_DATA,
+            PosixRlimitType::RlimitStack => Resource::RLIMIT_STACK,
+            PosixRlimitType::RlimitCore => Resource::RLIMIT_CORE,
+            PosixRlimitType::RlimitRss => Resource::RLIMIT_RSS,
+            PosixRlimitType::RlimitNproc => Resource::RLIMIT_NPROC,
+            PosixRlimitType::RlimitNofile => Resource::RLIMIT_NOFILE,
+            PosixRlimitType::RlimitMemlock => Resource::RLIMIT_MEMLOCK,
+            PosixRlimitType::RlimitAs => Resource::RLIMIT_AS,
+            PosixRlimitType::RlimitLocks => Resource::RLIMIT_LOCKS,
+            PosixRlimitType::RlimitSigpending => Resource::RLIMIT_SIGPENDING,
+            PosixRlimitType::RlimitMsgqueue => Resource::RLIMIT_MSGQUEUE,
+            PosixRlimitType::RlimitNice => Resource::RLIMIT_NICE,
+            PosixRlimitType::RlimitRtprio => Resource::RLIMIT_RTPRIO,
+            PosixRlimitType::RlimitRttime => Resource::RLIMIT_RTTIME,
+        };
+        setrlimit(resource, rlimit.soft(), rlimit.hard())
+            .unwrap_or_else(|e| panic!("setting {:?} failed: {}", resource, e));
+    }
 }
 
 fn set_capabilities(capabilities: &Option<LinuxCapabilities>) {

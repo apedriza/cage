@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-nix = { version = "0.31.4", features = ["sched", "process", "signal", "mount", "fs", "hostname", "user"] }
+nix = { version = "0.31.4", features = ["sched", "process", "signal", "mount", "fs", "hostname", "user", "resource"] }
 clap = { version = "4", features = ["derive"] }
 oci-spec = "0.10"
 caps = "0.5"
