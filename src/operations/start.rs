@@ -29,12 +29,10 @@ pub fn start(id: &str, root: &str) -> Result<(), String> {
         ));
     }
 
-    let mut f = std::fs::OpenOptions::new()
+    let _ = std::fs::OpenOptions::new()
         .write(true)
         .open(&fifo_path)
-        .unwrap_or_else(|_| panic!("container '{}' not found or not created", id));
-
-    f.write_all(b"0").expect("writing to exec fifo failed");
+        .map_err(|e| format!("opening exec.fifo failed: {e}"))?;
 
     state.set_status(ContainerState::Running);
     state
