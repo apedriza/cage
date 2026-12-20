@@ -7,7 +7,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use nix::fcntl::{OFlag, open};
-use nix::sys::stat::Mode;
+use nix::sys::stat::{Mode, SFlag, makedev, mknod};
 use nix::unistd::mkfifo;
 use std::os::unix::fs::symlink;
 
@@ -131,6 +131,7 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
             chroot(&chroot_path).expect("chroot failed");
 
             set_default_symlinks();
+            set_default_devices();
 
             if let Some(hostname) = oci_spec.hostname() {
                 sethostname(hostname).expect("sethostname failed");
@@ -176,6 +177,27 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
         Err(_) => println!("Fork failed"),
     }
     Ok(())
+}
+
+fn set_default_devices() {
+    const DEFAULT_DEVICES: [(&str, u64, u64); 6] = [
+        ("/dev/null", 1, 3),
+        ("/dev/zero", 1, 5),
+        ("/dev/full", 1, 7),
+        ("/dev/random", 1, 8),
+        ("/dev/urandom", 1, 9),
+        ("/dev/tty", 5, 0),
+    ];
+
+    for (path, major, minor) in DEFAULT_DEVICES {
+        mknod(
+            path,
+            SFlag::S_IFCHR,
+            Mode::from_bits_truncate(0o666),
+            makedev(major, minor),
+        )
+        .unwrap_or_else(|e| panic!("creating device {path} failed: {e}"));
+    }
 }
 
 fn set_default_symlinks() {
