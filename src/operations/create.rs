@@ -9,13 +9,14 @@ use std::str::FromStr;
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
 use nix::unistd::mkfifo;
+use std::os::unix::fs::symlink;
 
 use nix::sched::{CloneFlags, unshare};
 use nix::{
     mount::{MsFlags, mount},
     unistd::{ForkResult, chdir, chroot, execvpe, fork, getgid, getuid, sethostname},
 };
-use oci_spec::runtime::{Capability as SpecCapability, Process};
+use oci_spec::runtime::Capability as SpecCapability;
 use oci_spec::runtime::{
     ContainerState, LinuxCapabilities, LinuxNamespaceType, Mount, PosixRlimit, PosixRlimitType,
     Spec, State,
@@ -129,6 +130,8 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
             // Change the root filesystem for the container's process.
             chroot(&chroot_path).expect("chroot failed");
 
+            set_default_symlinks();
+
             if let Some(hostname) = oci_spec.hostname() {
                 sethostname(hostname).expect("sethostname failed");
             }
@@ -173,6 +176,19 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
         Err(_) => println!("Fork failed"),
     }
     Ok(())
+}
+
+fn set_default_symlinks() {
+    const DEFAULT_SYMLINKS: [(&str, &str); 5] = [
+        ("/proc/self/fd", "/dev/fd"),
+        ("/proc/self/fd/0", "/dev/stdin"),
+        ("/proc/self/fd/1", "/dev/stdout"),
+        ("/proc/self/fd/2", "/dev/stderr"),
+        ("pts/ptmx", "/dev/ptmx"),
+    ];
+    for (source, link) in DEFAULT_SYMLINKS {
+        symlink(source, link).unwrap_or_else(|e| panic!("creating symlink {link} failed: {e}"));
+    }
 }
 
 fn set_rlimit(rlimits: &Option<Vec<PosixRlimit>>) {
