@@ -6,6 +6,8 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::str::FromStr;
 
+use crate::linux::cgroups;
+
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::{Mode, SFlag, makedev, mknod};
 use nix::unistd::mkfifo;
@@ -98,6 +100,10 @@ pub fn create(id: &str, bundle: &str, root: &str) -> Result<(), String> {
                 "Continuing execution in parent process, new child has pid: {}",
                 child
             );
+
+            if let Some(linux_spec) = oci_spec.linux() {
+                cgroups::set(id, linux_spec, child.as_raw())?;
+            }
 
             state.set_pid(Some(child.as_raw()));
             // TODO: parent should report 'Created' once the child process report everything is ready for the 'start' command.

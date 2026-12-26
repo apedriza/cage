@@ -1,3 +1,4 @@
+mod linux;
 mod operations;
 
 use clap::{Parser, Subcommand};
